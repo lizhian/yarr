@@ -85,3 +85,20 @@ func TestApplyFeedRefreshRollsBackItemsWhenHTTPStateFails(t *testing.T) {
 		t.Fatalf("HTTP state changed after rollback: %#v", state)
 	}
 }
+
+func TestRefreshIndexesRankingItemOnce(t *testing.T) {
+	db := testDB()
+	feed := db.CreateFeed("feed", "", "", "https://example.com/feed.xml", nil)
+	item := Item{FeedId: feed.Id, GUID: "rank", Title: "Ranking", Date: time.Now()}
+	update := FeedRefreshUpdate{FeedID: feed.Id, RankingItem: &item, RankingMD5: "first"}
+	if created, ok := db.ApplyFeedRefresh(update); !ok || created != 1 {
+		t.Fatalf("created %d, ok %v", created, ok)
+	}
+	if !db.CreateRankingModeItem(item, "second") || db.GetFeed(feed.Id).LastRankingMD5 != "second" {
+		t.Fatal("duplicate ranking did not update feed state")
+	}
+	var count int
+	if err := db.db.QueryRow("select count(*) from search").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("search rows %d, err %v", count, err)
+	}
+}

@@ -299,6 +299,10 @@ func TestListItemsOrdered(t *testing.T) {
 	})
 	db.db.Exec(`update items set status = ? where guid like 'read-%'`, READ)
 	db.db.Exec(`update items set favorite = true where guid in ('unread-new', 'read-old')`)
+	page := db.ListItemsOrdered(ItemFilter{}, 3, true, false, false)
+	if got := getItemGuids(page); !reflect.DeepEqual(got, []string{"unread-old", "unread-new", "read-new"}) {
+		t.Fatalf("page crossing the read boundary: %v", got)
+	}
 	unread := UNREAD
 	read := READ
 

@@ -128,21 +128,25 @@ var settingsMixin = {
         this.settingsScroll[this.settingsKey] = this.$refs.settingsScroll.scrollTop
       }
     },
+    restoreSettingsScroll: function() {
+      if (this.$refs.settingsScroll) this.$refs.settingsScroll.scrollTop = this.settingsScroll[this.settingsKey] || 0
+    },
     restoreSettingsPage: function(page) {
+      var opening = !this.settings
       // deeper in the stack = forward; same or shallower = back
       var depth = this.settingsStack.length
       this.settingsTransition = depth >= (this._settingsDepth || 0) ? 'settings-page-forward' : 'settings-page-back'
       this._settingsDepth = depth
       this.settings = page.name
-      this.settingsFeed = page.feedId ? this.feeds.find(function(feed) { return feed.id === page.feedId }) : null
-      this.settingsFolder = page.folderId ? this.folders.find(function(folder) { return folder.id === page.folderId }) : null
+      this.settingsFeed = page.feedId ? this.feedsById[page.feedId] : null
+      this.settingsFolder = page.folderId ? this.foldersById[page.folderId] : null
       if ((page.feedId && !this.settingsFeed) || (page.folderId && !this.settingsFolder)) {
         this.settings = 'menu'
         this.settingsStack = []
         this.notifySettings('该订阅源或文件夹已不存在。')
       }
       this.$nextTick(function() {
-        if (this.$refs.settingsScroll) this.$refs.settingsScroll.scrollTop = this.settingsScroll[this.settingsKey] || 0
+        if (opening) this.restoreSettingsScroll()
         if (this.$refs.settingsHeading) this.$refs.settingsHeading.focus({preventScroll: true})
       })
     },
@@ -243,8 +247,8 @@ var settingsMixin = {
     },
     reconcileSettingsTargets: function() {
       var page = this.settingsPage()
-      if (page.feedId) this.settingsFeed = this.feeds.find(function(feed) { return feed.id === page.feedId }) || null
-      if (page.folderId) this.settingsFolder = this.folders.find(function(folder) { return folder.id === page.folderId }) || null
+      if (page.feedId) this.settingsFeed = this.feedsById[page.feedId] || null
+      if (page.folderId) this.settingsFolder = this.foldersById[page.folderId] || null
       if ((page.feedId && !this.settingsFeed) || (page.folderId && !this.settingsFolder)) {
         this.restoreSettingsPage({name: 'menu'})
         this.notifySettings('该订阅源或文件夹已不存在。')
@@ -321,10 +325,7 @@ var settingsMixin = {
           }
           return
         }
-        if (folderID === null) {
-          if (field === 'unread_first') this.itemUnreadFirstAll = value
-          else this.autoReadScrollAll = value
-        }
+        if (folderID === null) this.globalReadingSettings[field] = value
         return this.refreshFeeds().then(function() {
           var affected = folderID === null || this.current.folder.id === folderID || this.current.feed.folder_id === folderID
           if (!affected) return
@@ -362,7 +363,7 @@ var settingsMixin = {
       var payload = {}
       payload[field] = value
       return api.feeds.update(feed.id, payload).then(requireSettingResponse).then(function() {
-        var live = this.feeds.find(function(candidate) { return candidate.id === feed.id })
+        var live = this.feedsById[feed.id]
         if (!live) throw new Error('该订阅源已不存在。')
         live[field] = value
         feed[field] = value
@@ -382,7 +383,7 @@ var settingsMixin = {
       draft.error = ''
       var request = kind === 'feed' ? this.saveFeedSetting(object, field, value) :
         api.folders.update(object.id, {title: value}).then(requireSettingResponse).then(function() {
-          var folder = this.folders.find(function(folder) { return folder.id === object.id })
+          var folder = this.foldersById[object.id]
           if (!folder) throw new Error('该文件夹已不存在。')
           folder.title = object.title = value
           this.folders.sort(function(a, b) { return a.title.localeCompare(b.title) })
@@ -440,7 +441,7 @@ var settingsMixin = {
       return this.runSettingsAction('icon:' + feed.id, function() {
         return api.feeds.refresh_icon(feed.id).then(function(updated) {
           if (!updated || updated.id !== feed.id) throw new Error('更新图标失败。')
-          var live = this.feeds.find(function(candidate) { return candidate.id === feed.id })
+          var live = this.feedsById[feed.id]
           if (live) { live.icon_url = updated.icon_url; live.custom_icon = updated.custom_icon }
           this.feedIconErrors = {}
         }.bind(this))

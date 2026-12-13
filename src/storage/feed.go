@@ -178,18 +178,30 @@ func (s *Storage) UpdateFeedLink(feedId int64, newLink string) bool {
 	return err == nil
 }
 
-func (s *Storage) UpdateFeedMetadata(feedId int64, title, link, feedLink string) bool {
+func (s *Storage) UpdateFeedMetadata(feedID int64, title, link, feedLink string) bool {
+	return s.writeTx(func(tx *sql.Tx) error {
+		err := updateFeedMetadataTx(tx, feedID, title, link, feedLink)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		return err
+	})
+}
+
+func updateFeedMetadataTx(tx *sql.Tx, feedID int64, title, link, feedLink string) error {
 	title = feedmeta.CleanTitle(title)
 	link = strings.TrimSpace(link)
-	if feed := s.GetFeed(feedId); feed != nil {
-		if !isRefreshMetadataPlaceholder(feed.Title) {
-			title = ""
-		}
-		if !isRefreshMetadataPlaceholder(feed.Link) {
-			link = ""
-		}
+	var currentTitle, currentLink string
+	if err := tx.QueryRow(`select title, link from feeds where id = ?`, feedID).Scan(&currentTitle, &currentLink); err != nil {
+		return err
 	}
-	_, err := s.db.Exec(`
+	if !isRefreshMetadataPlaceholder(currentTitle) {
+		title = ""
+	}
+	if !isRefreshMetadataPlaceholder(currentLink) {
+		link = ""
+	}
+	_, err := tx.Exec(`
 		update feeds set
 			title = case when ? != '' then ? else title end,
 			link = case when ? != '' then ? else link end,
@@ -198,9 +210,9 @@ func (s *Storage) UpdateFeedMetadata(feedId int64, title, link, feedLink string)
 		title, title,
 		link, link,
 		feedLink, feedLink,
-		feedId,
+		feedID,
 	)
-	return err == nil
+	return err
 }
 
 func isRefreshMetadataPlaceholder(value string) bool {
@@ -262,15 +274,10 @@ func (s *Storage) UpdateFeedItemOrder(feedID int64, unreadFirst, sortNewestFirst
 	return err == nil
 }
 
-const feedSelectColumns = `id, folder_id, title, description, link, feed_link, content_selector, content_mode, ranking_mode, last_ranking_item, last_ranking_md5, icon_url, custom_icon, auto_read_scroll, unread_first, sort_newest_first, latest_item_arrived_at, last_refreshed_at, last_refresh_succeeded_at`
+const selectFeeds = `select id, folder_id, title, description, link, feed_link, content_selector, content_mode, ranking_mode, last_ranking_item, last_ranking_md5, icon_url, custom_icon, auto_read_scroll, unread_first, sort_newest_first, latest_item_arrived_at, last_refreshed_at, last_refresh_succeeded_at from feeds`
 
-type feedScanner interface {
-	Scan(dest ...interface{}) error
-}
-
-func scanFeed(scanner feedScanner) (Feed, error) {
-	var f Feed
-	err := scanner.Scan(
+func (f *Feed) scanDest() []any {
+	return []any{
 		&f.Id,
 		&f.FolderId,
 		&f.Title,
@@ -290,80 +297,39 @@ func scanFeed(scanner feedScanner) (Feed, error) {
 		&f.LatestItemArrivedAt,
 		&f.LastRefreshedAt,
 		&f.LastRefreshSucceededAt,
-	)
-	return f, err
+	}
+}
+
+func (s *Storage) listFeeds(query string) []Feed {
+	result := make([]Feed, 0)
+	rows, err := s.db.Query(query)
+	if err != nil {
+		log.Print(err)
+		return result
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		n := len(result)
+		result = append(result, Feed{})
+		if err := rows.Scan(result[n].scanDest()...); err != nil {
+			log.Print(err)
+			return result[:n]
+		}
+	}
+	return result
 }
 
 func (s *Storage) ListFeeds() []Feed {
-	result := make([]Feed, 0)
-	rows, err := s.db.Query(`
-		select ` + feedSelectColumns + `
-		from feeds
-		order by title collate nocase
-	`)
-	if err != nil {
-		log.Print(err)
-		return result
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		f, err := scanFeed(rows)
-		if err != nil {
-			log.Print(err)
-			return result
-		}
-		result = append(result, f)
-	}
-	return result
+	return s.listFeeds(selectFeeds + " order by title collate nocase")
 }
 
 func (s *Storage) ListFeedsByLatestItemArrivedAt() []Feed {
-	result := make([]Feed, 0)
-	rows, err := s.db.Query(`
-		select ` + feedSelectColumns + `
-		from feeds
-		order by latest_item_arrived_at desc, title collate nocase, id
-	`)
-	if err != nil {
-		log.Print(err)
-		return result
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		f, err := scanFeed(rows)
-		if err != nil {
-			log.Print(err)
-			return result
-		}
-		result = append(result, f)
-	}
-	return result
+	return s.listFeeds(selectFeeds + " order by latest_item_arrived_at desc, title collate nocase, id")
 }
 
 func (s *Storage) ListFeedsByLastRefreshSucceededAt() []Feed {
-	result := make([]Feed, 0)
-	rows, err := s.db.Query(`
-		select ` + feedSelectColumns + `
-		from feeds
-		order by last_refresh_succeeded_at, title collate nocase, id
-	`)
-	if err != nil {
-		log.Print(err)
-		return result
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		f, err := scanFeed(rows)
-		if err != nil {
-			log.Print(err)
-			return result
-		}
-		result = append(result, f)
-	}
-	return result
+	return s.listFeeds(selectFeeds + " order by last_refresh_succeeded_at, title collate nocase, id")
 }
 
 func (s *Storage) RecordFeedRefresh(feedID int64, succeeded bool, refreshedAt time.Time) bool {
@@ -385,80 +351,30 @@ func (s *Storage) RecordFeedRefresh(feedID int64, succeeded bool, refreshedAt ti
 }
 
 func (s *Storage) ListFeedsMissingIconURLs() []Feed {
-	result := make([]Feed, 0)
-	rows, err := s.db.Query(`
-		select ` + feedSelectColumns + `
-		from feeds
-		where icon_url = '' and not custom_icon
-	`)
-	if err != nil {
-		log.Print(err)
-		return result
-	}
-	defer rows.Close()
-
-	for rows.Next() {
-		f, err := scanFeed(rows)
-		if err != nil {
-			log.Print(err)
-			return result
-		}
-		result = append(result, f)
-	}
-	return result
-}
-
-func (s *Storage) GetFeed(id int64) *Feed {
-	f, err := scanFeed(s.db.QueryRow(`
-		select `+feedSelectColumns+`
-		from feeds where id = ?
-	`, id))
-	if err != nil {
-		if !errors.Is(err, sql.ErrNoRows) {
-			log.Print(err)
-		}
-		return nil
-	}
-	return &f
-}
-
-func (s *Storage) GetFeedByFeedLink(feedLink string) *Feed {
-	f, err := scanFeed(s.db.QueryRow(`
-		select `+feedSelectColumns+`
-		from feeds where feed_link = ?
-	`, feedLink))
-	if err != nil {
-		if !errors.Is(err, sql.ErrNoRows) {
-			log.Print(err)
-		}
-		return nil
-	}
-	return &f
+	return s.listFeeds(selectFeeds + " where icon_url = '' and not custom_icon")
 }
 
 func (s *Storage) ListRankingModeFeeds() []Feed {
-	result := make([]Feed, 0)
-	rows, err := s.db.Query(`
-		select ` + feedSelectColumns + `
-		from feeds
-		where ranking_mode != 'off'
-		order by title collate nocase
-	`)
-	if err != nil {
-		log.Print(err)
-		return result
-	}
-	defer rows.Close()
+	return s.listFeeds(selectFeeds + " where ranking_mode != 'off' order by title collate nocase")
+}
 
-	for rows.Next() {
-		f, err := scanFeed(rows)
-		if err != nil {
+func (s *Storage) GetFeed(id int64) *Feed {
+	return s.getFeed(selectFeeds+" where id = ?", id)
+}
+
+func (s *Storage) GetFeedByFeedLink(feedLink string) *Feed {
+	return s.getFeed(selectFeeds+" where feed_link = ?", feedLink)
+}
+
+func (s *Storage) getFeed(query string, arg any) *Feed {
+	var f Feed
+	if err := s.db.QueryRow(query, arg).Scan(f.scanDest()...); err != nil {
+		if !errors.Is(err, sql.ErrNoRows) {
 			log.Print(err)
-			return result
 		}
-		result = append(result, f)
+		return nil
 	}
-	return result
+	return &f
 }
 
 func (s *Storage) SetFeedError(feedID int64, lastError error) {
@@ -493,14 +409,13 @@ func (s *Storage) GetFeedErrors() map[int64]string {
 	return errors
 }
 
+const setFeedSizeSQL = `
+	insert into feed_sizes (feed_id, size)
+	values (?, ?)
+	on conflict (feed_id) do update set size = excluded.size`
+
 func (s *Storage) SetFeedSize(feedId int64, size int) {
-	_, err := s.db.Exec(`
-		insert into feed_sizes (feed_id, size)
-		values (?, ?)
-		on conflict (feed_id) do update set size = excluded.size`,
-		feedId, size,
-	)
-	if err != nil {
+	if _, err := s.db.Exec(setFeedSizeSQL, feedId, size); err != nil {
 		log.Print(err)
 	}
 }

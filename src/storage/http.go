@@ -62,17 +62,16 @@ func (s *Storage) GetHTTPState(feedID int64) *HTTPState {
 	return &state
 }
 
+const setHTTPStateSQL = `
+	insert into http_states (feed_id, last_modified, etag, last_refreshed)
+	values (?, ?, ?, datetime())
+	on conflict (feed_id) do update set
+		last_modified = excluded.last_modified,
+		etag = excluded.etag,
+		last_refreshed = excluded.last_refreshed`
+
 func (s *Storage) SetHTTPState(feedID int64, lastModified, etag string) {
-	_, err := s.db.Exec(`
-		insert into http_states (feed_id, last_modified, etag, last_refreshed)
-		values (?, ?, ?, datetime())
-		on conflict (feed_id) do update set last_modified = ?, etag = ?, last_refreshed = datetime()`,
-		// insert
-		feedID, lastModified, etag,
-		// upsert
-		lastModified, etag,
-	)
-	if err != nil {
+	if _, err := s.db.Exec(setHTTPStateSQL, feedID, lastModified, etag); err != nil {
 		log.Print(err)
 	}
 }

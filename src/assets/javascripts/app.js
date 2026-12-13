@@ -209,6 +209,12 @@ function normalizeFeedSort(sort) {
   return FEED_SORT_OPTIONS.some(function(option) { return option.name == sort }) ? sort : 'time'
 }
 
+function indexById(list) {
+  var byId = Object.create(null)
+  list.forEach(function(entry) { byId[entry.id] = entry })
+  return byId
+}
+
 function compareFeedNames(a, b) {
   return (a.title || '').localeCompare(b.title || '') || a.id - b.id
 }
@@ -444,7 +450,7 @@ var vm = new Vue({
   mounted: function() {
     this._mobileLayoutQuery = window.matchMedia && window.matchMedia(MOBILE_LAYOUT_QUERY)
     if (this._mobileLayoutQuery) this._mobileLayoutQuery.addEventListener('change', this.updateMobileLayout)
-    if (!app.settings.feed_list_width || !app.settings.item_list_width) {
+    if (!app.settings.feed_list_width || (app.settings.item_list_width || 0) < 200) {
       this.resetColumnWidths()
     }
     this.initNavigationHistory()
@@ -484,8 +490,11 @@ var vm = new Vue({
       'itemSelectedReadability': '',
       'itemSelectedReadabilityError': '',
       'itemSelectedContentMode': 'normal',
-      'itemUnreadFirstAll': s.unread_first !== false,
-      'itemSortNewestFirstAll': s.sort_newest_first !== false,
+      'globalReadingSettings': {
+        unread_first: s.unread_first !== false,
+        sort_newest_first: s.sort_newest_first !== false,
+        auto_read_scroll: !!s.auto_read_scroll,
+      },
       'itemListWidth': s.item_list_width || 300,
       'articleListLayout': getArticleListLayout(feedSelected),
       'articleListLayoutApplying': false,
@@ -494,7 +503,6 @@ var vm = new Vue({
       'rsshubFailures': {stats: [], feeds: []},
       'feedRefreshDetails': {},
       'feedRefreshDetailsInitialized': false,
-      'autoReadScrollAll': !!s.auto_read_scroll,
       'filteredFeedStats': {},
       'filteredFolderStats': {},
       'filteredTotalStats': null,
@@ -568,32 +576,24 @@ var vm = new Vue({
           return compareFeeds(feedSort, feedStats, a, b)
         })
       })
-      var folders = this.folders.slice().map(function(folder) {
+      var folders = this.folders.map(function(folder) {
         folder.feeds = feedsByFolders[folder.id]
         return folder
       })
       folders.push({id: null, feeds: feedsByFolders[null]})
       return folders
     },
-    feedsById: function() {
-      return this.feeds.reduce(function(acc, f) { acc[f.id] = f; return acc }, {})
-    },
-    foldersById: function() {
-      return this.folders.reduce(function(acc, f) { acc[f.id] = f; return acc }, {})
-    },
+    feedsById: function() { return indexById(this.feeds) },
+    foldersById: function() { return indexById(this.folders) },
+    itemsById: function() { return indexById(this.items) },
     current: function() {
-      var parts = (this.feedSelected || '').split(':', 2)
-      var type = parts[0]
-      var guid = parts[1]
-
-      var folder = {}, feed = {}
-
-      if (type == 'feed')
-        feed = this.feedsById[guid] || {}
-      if (type == 'folder')
-        folder = this.foldersById[guid] || {}
-
-      return {type: type, feed: feed, folder: folder}
+      var [type, id] = (this.feedSelected || '').split(':', 2)
+      return {
+        type: type,
+        id: id,
+        feed: type == 'feed' && this.feedsById[id] || {},
+        folder: type == 'folder' && this.foldersById[id] || {},
+      }
     },
     currentLastRefreshedAt: function() {
       var current = this.current
@@ -612,30 +612,19 @@ var vm = new Vue({
       var succeededAt = Date.parse(this.currentLastRefreshSucceededAt) || 0
       return refreshedAt > 0 && succeededAt >= refreshedAt
     },
+    readingSettings: function() {
+      if (this.current.type == 'feed') return this.current.feed
+      if (this.current.type == 'folder') return this.current.folder
+      return this.globalReadingSettings
+    },
     autoReadScroll: function() {
-      var current = this.current
-      if (current.type == 'feed') {
-        // 订阅源列表尚未加载时沿用默认关闭，避免短暂触发滚动标已读
-        if (!current.feed.id) return false
-        return !!current.feed.auto_read_scroll
-      }
-      if (current.type == 'folder') {
-        if (!current.folder.id) return false
-        return !!current.folder.auto_read_scroll
-      }
-      return !!this.autoReadScrollAll
+      return !!this.readingSettings.auto_read_scroll
     },
     itemUnreadFirst: function() {
-      var current = this.current
-      if (current.type == 'feed') return current.feed.id ? current.feed.unread_first !== false : true
-      if (current.type == 'folder') return current.folder.id ? current.folder.unread_first !== false : true
-      return this.itemUnreadFirstAll
+      return this.readingSettings.unread_first !== false
     },
     itemSortNewestFirst: function() {
-      var current = this.current
-      if (current.type == 'feed') return current.feed.id ? current.feed.sort_newest_first !== false : true
-      if (current.type == 'folder') return current.folder.id ? current.folder.sort_newest_first !== false : true
-      return this.itemSortNewestFirstAll
+      return this.readingSettings.sort_newest_first !== false
     },
     itemSelectedContent: function() {
       if (!this.itemSelectedDetails) return ''
@@ -885,16 +874,8 @@ var vm = new Vue({
     },
     getItemsQuery: function() {
       var query = {}
-      if (this.feedSelected) {
-        var parts = this.feedSelected.split(':', 2)
-        var type = parts[0]
-        var guid = parts[1]
-        if (type == 'feed') {
-          query.feed_id = guid
-        } else if (type == 'folder') {
-          query.folder_id = guid
-        }
-      }
+      if (this.current.type == 'feed') query.feed_id = this.current.id
+      if (this.current.type == 'folder') query.folder_id = this.current.id
       if (this.filterSelected == 'unread') query.status = 'unread'
       if (this.filterSelected == 'favorite') query.favorite = true
       query.unread_first = this.itemUnreadFirst
@@ -905,13 +886,9 @@ var vm = new Vue({
     },
     feedSelectionExists: function(feedSelected) {
       if (feedSelected === null || feedSelected === '') return true
-
-      var parts = (feedSelected || '').split(':', 2)
-      var type = parts[0]
-      var guid = parts[1]
-
-      if (type == 'feed') return !!this.feedsById[guid]
-      if (type == 'folder') return !!this.foldersById[guid]
+      var [type, id] = (feedSelected || '').split(':', 2)
+      if (type == 'feed') return !!this.feedsById[id]
+      if (type == 'folder') return !!this.foldersById[id]
       return false
     },
     ensureFeedSelectionExists: function() {
@@ -962,7 +939,7 @@ var vm = new Vue({
           item.listStatus = item.status
         })
         if (loadMore) {
-          var loaded = vm.items.reduce(function(ids, item) { ids[item.id] = true; return ids }, {})
+          var loaded = vm.itemsById
           vm.items = vm.items.concat(data.list.filter(function(item) { return !loaded[item.id] }))
         } else {
           vm.items = data.list
@@ -1019,7 +996,10 @@ var vm = new Vue({
       if (this.itemSelected && this.itemSelected === this.items[this.items.length - 1].id) return this.refreshItems(true)
     },
     handleItemListScroll: function(event) {
-      this.markScrolledItemsRead(event.currentTarget)
+      var el = event.currentTarget
+      var scrollingDown = el.scrollTop > this.itemListLastScrollTop
+      this.itemListLastScrollTop = el.scrollTop
+      this.updateItemListAutoReadSeen(el, scrollingDown)
     },
     resetItemListAutoRead: function() {
       this.itemsAutoReadSeen = {}
@@ -1032,52 +1012,28 @@ var vm = new Vue({
       if (isMobileLayout()) return this.currentNavigationLayer() === 'items'
       return isDesktopLayout()
     },
-    updateItemListAutoReadSeen: function(el) {
+    updateItemListAutoReadSeen: function(el, scrollingDown) {
       el = el || this.$refs.itemlist
       if (!this.canAutoReadItemList(el)) return
       if (this.filterSelected != '' && this.filterSelected != 'unread') return
 
       var scrollRect = el.getBoundingClientRect()
       var labels = el.querySelectorAll('.selectgroup[data-item-id]')
+      var items = this.itemsById
       for (var i = 0; i < labels.length; i++) {
         var label = labels[i]
-        var item = this.items.find(function(item) { return item.id == label.dataset.itemId })
+        var item = items[label.dataset.itemId]
         if (!item || item.status != 'unread') continue
 
         var labelRect = label.getBoundingClientRect()
+        if (scrollingDown && labelRect.bottom <= scrollRect.top && this.itemsAutoReadSeen[item.id]) {
+          this.markItemRead(item)
+        }
         var visibleHeight = Math.min(labelRect.bottom, scrollRect.bottom) - Math.max(labelRect.top, scrollRect.top)
         if (visibleHeight >= labelRect.height / 2) {
           this.itemsAutoReadSeen[item.id] = true
         }
       }
-    },
-    markScrolledItemsRead: function(el) {
-      el = el || this.$refs.itemlist
-      if (!el) return
-
-      var scrollTop = el.scrollTop
-      var scrollingDown = scrollTop > this.itemListLastScrollTop
-      this.itemListLastScrollTop = scrollTop
-
-      if (!this.canAutoReadItemList(el)) return
-      if (this.filterSelected != '' && this.filterSelected != 'unread') return
-
-      var scrollRect = el.getBoundingClientRect()
-      var labels = el.querySelectorAll('.selectgroup[data-item-id]')
-      if (scrollingDown) {
-        for (var i = 0; i < labels.length; i++) {
-          var label = labels[i]
-          if (label.getBoundingClientRect().bottom > scrollRect.top) continue
-
-          var item = this.items.find(function(item) { return item.id == label.dataset.itemId })
-          if (!item || item.status != 'unread') continue
-          if (!this.itemsAutoReadSeen[item.id]) continue
-
-          this.markItemRead(item)
-        }
-      }
-
-      this.updateItemListAutoReadSeen(el)
     },
     itemImage: function(item) {
       var link = (item.media_links || []).find(function(link) {
@@ -1088,49 +1044,26 @@ var vm = new Vue({
     toggleArticleListLayout: function() {
       this.articleListLayout = this.articleListLayout == 'card' ? 'list' : 'card'
     },
-    toggleAutoReadScroll: function() {
-      var enabled = !this.autoReadScroll
-      var current = this.current
-      if (current.type == 'feed' && current.feed.id) {
-        var feed = current.feed
-        api.feeds.update(feed.id, {auto_read_scroll: enabled}).then(function() {
-          feed.auto_read_scroll = enabled
-        })
-        return
-      }
-      if (current.type == 'folder' && current.folder.id) {
-        var folder = current.folder
-        api.folders.update(folder.id, {auto_read_scroll: enabled}).then(function() {
-          folder.auto_read_scroll = enabled
-        })
-        return
-      }
-      // "全部" 文章列表：绑定全局设置
-      api.settings.update({auto_read_scroll: enabled}).then(function() {
-        vm.autoReadScrollAll = enabled
-      })
-    },
-    setItemOrder: function(field, value) {
-      var current = this.current
-      var payload = {}
-      payload[field] = value
-      if (current.type == 'feed' && current.feed.id) {
-        return api.feeds.update(current.feed.id, payload).then(function() {
-          current.feed[field] = value
-          vm.refreshItems(false)
-        })
-      }
-      if (current.type == 'folder' && current.folder.id) {
-        return api.folders.update(current.folder.id, payload).then(function() {
-          current.folder[field] = value
-          vm.refreshItems(false)
-        })
-      }
-      return api.settings.update(payload).then(function() {
-        if (field == 'unread_first') vm.itemUnreadFirstAll = value
-        if (field == 'sort_newest_first') vm.itemSortNewestFirstAll = value
-        vm.refreshItems(false)
-      })
+    setReadingSetting: function(field, value) {
+      var type = this.current.type
+      var id = this.readingSettings.id
+      if ((type == 'feed' || type == 'folder') && !id) return
+
+      var payload = {[field]: value}
+      var request
+      if (type == 'feed') request = api.feeds.update(id, payload)
+      else if (type == 'folder') request = api.folders.update(id, payload)
+      else request = api.settings.update(payload)
+
+      return request.then(function(response) {
+        if (!response.ok) return
+        var target = this.globalReadingSettings
+        if (type == 'feed') target = this.feedsById[id]
+        if (type == 'folder') target = this.foldersById[id]
+        if (!target) return
+        target[field] = value
+        if (target === this.readingSettings && field != 'auto_read_scroll') this.refreshItems(false)
+      }.bind(this))
     },
     feedIconErrored: function(feed) {
       return !!this.feedIconErrors[feed.id + ':' + (feed.icon_url || '')]
@@ -1185,64 +1118,42 @@ var vm = new Vue({
       }
       return new Date(datestr).toLocaleDateString(undefined, options)
     },
-    toggleItemStatus: function(item, targetstatus, fallbackstatus) {
-      var oldstatus = item.status
-      var newstatus = item.status !== targetstatus ? targetstatus : fallbackstatus
-
-      var updateStats = function(status, incr) {
-        if (status == 'unread') {
-          var feedStats = this.feedStats[item.feed_id]
-          if (feedStats) feedStats[status] += incr
+    saveItemState: function(item, field, value) {
+      return api.items.update(item.id, {[field]: value}).then(function(response) {
+        if (!response.ok) return
+        var stats = this.feedStats[item.feed_id]
+        if (stats && item[field] !== value) {
+          if (field === 'favorite') stats.favorite += value ? 1 : -1
+          else stats.unread = Math.max(0, stats.unread + (value === 'unread' ? 1 : -1))
         }
-      }.bind(this)
 
-      api.items.update(item.id, {status: newstatus}).then(function() {
-        updateStats(oldstatus, -1)
-        updateStats(newstatus, +1)
-
-        var itemInList = this.items.find(function(i) { return i.id == item.id })
-        if (itemInList) itemInList.status = newstatus
-        item.status = newstatus
+        var listed = this.itemsById[item.id]
+        var selected = this.itemSelectedDetails
+        if (listed) listed[field] = value
+        if (selected && selected.id === item.id) selected[field] = value
+        item[field] = value
       }.bind(this))
     },
     markItemRead: function(item) {
-      if (!item || item.status != 'unread') return Promise.resolve()
-      if (this.itemsAutoReadPending[item.id]) return Promise.resolve()
-
-      this.itemsAutoReadPending[item.id] = true
-
-      return api.items.update(item.id, {status: 'read'}).then(function() {
-        var feedStats = this.feedStats[item.feed_id]
-        if (feedStats && feedStats.unread > 0) feedStats.unread -= 1
-
-        var itemInList = this.items.find(function(i) { return i.id == item.id })
-        if (itemInList) itemInList.status = 'read'
-        if (this.itemSelectedDetails && this.itemSelectedDetails.id == item.id) {
-          this.itemSelectedDetails.status = 'read'
-        }
-        item.status = 'read'
-      }.bind(this)).catch(function() {
+      var pending = this.itemsAutoReadPending
+      if (!item || item.status != 'unread' || pending[item.id]) return Promise.resolve()
+      pending[item.id] = true
+      return this.saveItemState(item, 'status', 'read').catch(function() {
         // Keep the article unread; a later scroll or selection can retry.
-      }).then(function() {
-        delete this.itemsAutoReadPending[item.id]
-      }.bind(this))
+      }).finally(function() { delete pending[item.id] })
+    },
+    toggleItemRead: function(item) {
+      if (!item) return
+      if (item.status === 'unread') return this.markItemRead(item)
+      return this.saveItemState(item, 'status', 'unread')
     },
     toggleItemFavorite: function(item) {
-      var favorite = !item.favorite
-      if (favorite) {
+      if (!item) return
+      if (!item.favorite) {
         this.favoritePop = false
         this.$nextTick(function() { this.favoritePop = true })
       }
-      api.items.update(item.id, {favorite: favorite}).then(function() {
-        var feedStats = this.feedStats[item.feed_id]
-        if (feedStats) feedStats.favorite += favorite ? 1 : -1
-        var itemInList = this.items.find(function(i) { return i.id == item.id })
-        if (itemInList) itemInList.favorite = favorite
-        item.favorite = favorite
-      }.bind(this))
-    },
-    toggleItemRead: function(item) {
-      this.toggleItemStatus(item, 'unread', 'read')
+      return this.saveItemState(item, 'favorite', !item.favorite)
     },
     toggleReadability: function() {
       this.setItemSelectedContentMode(this.itemSelectedContentMode == 'readability' ? 'normal' : 'readability')
@@ -1327,6 +1238,7 @@ var vm = new Vue({
       this.itemListWidth = Math.min(Math.max(200, width), 700)
     },
     resetColumnWidths: function() {
+      if (!isDesktopLayout()) return
       var appWidth = this.$el.getBoundingClientRect().width
       this.feedListWidth = Math.round(appWidth / 5)
       this.itemListWidth = Math.round(appWidth * 3 / 10)

@@ -55,7 +55,8 @@ func setup(t *testing.T, h http.HandlerFunc) (*Service, *fakeClock, *storage.Sto
 	if err != nil {
 		t.Fatal(err)
 	}
-	clock := &fakeClock{t: time.Date(2026, 9, 30, 12, 0, 0, 0, shanghai)}
+	year, month, day := time.Now().In(shanghai).Date()
+	clock := &fakeClock{t: time.Date(year, month, day, 12, 0, 0, 0, shanghai)}
 	s.client.now = clock.now
 	s.client.sleep = clock.sleep
 	s.client.jitter = func(a, b time.Duration) time.Duration { return a }
@@ -177,7 +178,7 @@ func TestNightBoundariesAndRestart(t *testing.T) {
 	var calls atomic.Int32
 	s, clock, db := setup(t, func(w http.ResponseWriter, r *http.Request) { calls.Add(1); normal(w, r) })
 	old := s.Get(context.Background(), "123", "secret")
-	clock.set(time.Date(2026, 9, 30, 23, 0, 0, 0, shanghai))
+	clock.set(clock.now().Add(11 * time.Hour))
 	cached := s.Get(context.Background(), "123", "secret")
 	if !bytes.Equal(old.Body, cached.Body) || calls.Load() != 2 {
 		t.Fatal("night fetched")

@@ -126,87 +126,44 @@ func (list ItemList) Swap(i, j int) {
 }
 
 func (s *Storage) CreateItems(items []Item) bool {
-	tx, err := s.db.Begin()
-	if err != nil {
-		log.Print(err)
-		return false
-	}
+	return s.writeTx(func(tx *sql.Tx) error {
+		_, err := createItemsTx(tx, items, time.Now().UTC())
+		return err
+	})
+}
 
-	now := time.Now().UTC()
-
-	itemsSorted := ItemList(items)
-	sort.Sort(itemsSorted)
-
-	for _, item := range itemsSorted {
-		var inserted bool
-		inserted, err = createItemTx(tx, item, now)
+func createItemsTx(tx *sql.Tx, items []Item, arrivedAt time.Time) (int, error) {
+	sort.Sort(ItemList(items))
+	created := 0
+	for _, item := range items {
+		inserted, err := createItemTx(tx, item, arrivedAt)
 		if err != nil {
-			log.Print(err)
-			if err = tx.Rollback(); err != nil {
-				log.Print(err)
-				return false
-			}
-			return false
+			return 0, err
 		}
 		if inserted {
-			if err = syncSearchItemTx(tx, item); err != nil {
-				log.Print(err)
-				if err = tx.Rollback(); err != nil {
-					log.Print(err)
-				}
-				return false
-			}
+			created++
 		}
 	}
-	if err = tx.Commit(); err != nil {
-		log.Print(err)
-		return false
-	}
-	return true
+	return created, nil
 }
 
 func (s *Storage) CreateRankingModeItem(item Item, rankingMD5 string) bool {
-	tx, err := s.db.Begin()
-	if err != nil {
-		log.Print(err)
-		return false
-	}
+	return s.writeTx(func(tx *sql.Tx) error {
+		_, err := createRankingItemTx(tx, item.FeedId, item, rankingMD5, time.Now().UTC())
+		return err
+	})
+}
 
-	inserted, err := createItemTx(tx, item, time.Now().UTC())
+func createRankingItemTx(tx *sql.Tx, feedID int64, item Item, rankingMD5 string, arrivedAt time.Time) (bool, error) {
+	inserted, err := createItemTx(tx, item, arrivedAt)
 	if err != nil {
-		log.Print(err)
-		if err = tx.Rollback(); err != nil {
-			log.Print(err)
-		}
-		return false
-	}
-	if inserted {
-		if err = syncSearchItemTx(tx, item); err != nil {
-			log.Print(err)
-			if err = tx.Rollback(); err != nil {
-				log.Print(err)
-			}
-			return false
-		}
+		return false, err
 	}
 	_, err = tx.Exec(`
 		update feeds
 		set last_ranking_item = ?, last_ranking_md5 = ?
-		where id = ?`,
-		item.GUID, rankingMD5, item.FeedId,
-	)
-	if err != nil {
-		log.Print(err)
-		if err = tx.Rollback(); err != nil {
-			log.Print(err)
-		}
-		return false
-	}
-	if err = tx.Commit(); err != nil {
-		log.Print(err)
-		return false
-	}
-	return true
+		where id = ?`, item.GUID, rankingMD5, feedID)
+	return inserted, err
 }
 
 func createItemTx(tx *sql.Tx, item Item, arrivedAt time.Time) (bool, error) {
@@ -235,7 +192,7 @@ func createItemTx(tx *sql.Tx, item Item, arrivedAt time.Time) (bool, error) {
 		return false, err
 	}
 	if rows == 1 {
-		return true, nil
+		return true, syncSearchItemTx(tx, item)
 	}
 
 	if item.Author != "" {
@@ -244,13 +201,15 @@ func createItemTx(tx *sql.Tx, item Item, arrivedAt time.Time) (bool, error) {
 		}
 	}
 
+	if len(item.MediaLinks) == 0 {
+		return false, nil
+	}
 	_, err = tx.Exec(`
 		update items
 		set media_links = ?
 		where feed_id = ? and guid = ?
-		  and json_array_length(coalesce(media_links, '[]')) = 0
-		  and json_array_length(coalesce(?, '[]')) > 0`,
-		item.MediaLinks, item.FeedId, item.GUID, item.MediaLinks,
+		  and json_array_length(coalesce(media_links, '[]')) = 0`,
+		item.MediaLinks, item.FeedId, item.GUID,
 	)
 	return false, err
 }
@@ -377,9 +336,16 @@ type itemQueryer interface {
 	Query(query string, args ...interface{}) (*sql.Rows, error)
 }
 
-func listItems(queryer itemQueryer, filter ItemFilter, limit int, newestFirst bool, withContent bool) []Item {
+const itemSelectColumns = "i.id, i.guid, i.feed_id, i.title, i.link, i.date, i.status, i.favorite, i.media_links, coalesce(i.author, '')"
+const selectItem = "select " + itemSelectColumns + ", i.content from items i"
+
+func (i *Item) scanDest() []any {
+	return []any{&i.Id, &i.GUID, &i.FeedId, &i.Title, &i.Link, &i.Date,
+		&i.Status, &i.Favorite, &i.MediaLinks, &i.Author, &i.Content}
+}
+
+func appendItems(result []Item, queryer itemQueryer, filter ItemFilter, limit int, newestFirst bool, withContent bool) []Item {
 	predicate, args := listQueryPredicate(filter, newestFirst)
-	result := make([]Item, 0, 0)
 
 	order := "date desc, id desc"
 	if !newestFirst {
@@ -392,11 +358,9 @@ func listItems(queryer itemQueryer, filter ItemFilter, limit int, newestFirst bo
 		order = "i.id desc"
 	}
 
-	selectCols := "i.id, i.guid, i.feed_id, i.title, i.link, i.date, i.status, i.favorite, i.media_links, coalesce(i.author, '')"
+	selectCols := itemSelectColumns + ", '' as content"
 	if withContent {
-		selectCols += ", i.content"
-	} else {
-		selectCols += ", '' as content"
+		selectCols = itemSelectColumns + ", i.content"
 	}
 	query := fmt.Sprintf(`
 		select %s
@@ -412,23 +376,18 @@ func listItems(queryer itemQueryer, filter ItemFilter, limit int, newestFirst bo
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var x Item
-		err = rows.Scan(
-			&x.Id, &x.GUID, &x.FeedId,
-			&x.Title, &x.Link, &x.Date,
-			&x.Status, &x.Favorite, &x.MediaLinks, &x.Author, &x.Content,
-		)
-		if err != nil {
+		n := len(result)
+		result = append(result, Item{})
+		if err := rows.Scan(result[n].scanDest()...); err != nil {
 			log.Print(err)
-			return result
+			return result[:n]
 		}
-		result = append(result, x)
 	}
 	return result
 }
 
 func (s *Storage) ListItems(filter ItemFilter, limit int, newestFirst bool, withContent bool) []Item {
-	return listItems(s.db, filter, limit, newestFirst, withContent)
+	return appendItems([]Item{}, s.db, filter, limit, newestFirst, withContent)
 }
 
 func (s *Storage) ListItemsOrdered(filter ItemFilter, limit int, unreadFirst bool, newestFirst bool, withContent bool) []Item {
@@ -454,7 +413,7 @@ func (s *Storage) ListItemsOrdered(filter ItemFilter, limit int, unreadFirst boo
 		if filter.AfterUnread == nil {
 			unreadFilter.After = nil
 		}
-		result = append(result, listItems(tx, unreadFilter, limit, newestFirst, withContent)...)
+		result = appendItems(result, tx, unreadFilter, limit, newestFirst, withContent)
 	}
 
 	if len(result) < limit {
@@ -464,7 +423,7 @@ func (s *Storage) ListItemsOrdered(filter ItemFilter, limit int, unreadFirst boo
 		if filter.AfterUnread == nil || *filter.AfterUnread {
 			readFilter.After = nil
 		}
-		result = append(result, listItems(tx, readFilter, limit-len(result), true, withContent)...)
+		result = appendItems(result, tx, readFilter, limit-len(result), true, withContent)
 	}
 	if err := tx.Commit(); err != nil {
 		log.Print(err)
@@ -474,44 +433,19 @@ func (s *Storage) ListItemsOrdered(filter ItemFilter, limit int, unreadFirst boo
 }
 
 func (s *Storage) GetItem(id int64) *Item {
-	i := &Item{}
-	err := s.db.QueryRow(`
-		select
-			i.id, i.guid, i.feed_id, i.title, i.link, i.content,
-			i.date, i.status, i.favorite, i.media_links, coalesce(i.author, '')
-		from items i
-		where i.id = ?
-	`, id).Scan(
-		&i.Id, &i.GUID, &i.FeedId, &i.Title, &i.Link, &i.Content,
-		&i.Date, &i.Status, &i.Favorite, &i.MediaLinks, &i.Author,
-	)
-	if err != nil {
-		if err == sql.ErrNoRows {
-			return nil
-		}
-		log.Print(err)
-		return nil
-	}
-	return i
+	return s.getItem(selectItem+" where i.id = ?", id)
 }
 
 func (s *Storage) GetItemByGUID(feedID int64, guid string) *Item {
+	return s.getItem(selectItem+" where i.feed_id = ? and i.guid = ?", feedID, guid)
+}
+
+func (s *Storage) getItem(query string, args ...any) *Item {
 	i := &Item{}
-	err := s.db.QueryRow(`
-		select
-			i.id, i.guid, i.feed_id, i.title, i.link, i.content,
-			i.date, i.status, i.favorite, i.media_links, coalesce(i.author, '')
-		from items i
-		where i.feed_id = ? and i.guid = ?
-	`, feedID, guid).Scan(
-		&i.Id, &i.GUID, &i.FeedId, &i.Title, &i.Link, &i.Content,
-		&i.Date, &i.Status, &i.Favorite, &i.MediaLinks, &i.Author,
-	)
-	if err != nil {
-		if err == sql.ErrNoRows {
-			return nil
+	if err := s.db.QueryRow(query, args...).Scan(i.scanDest()...); err != nil {
+		if err != sql.ErrNoRows {
+			log.Print(err)
 		}
-		log.Print(err)
 		return nil
 	}
 	return i

@@ -57,7 +57,8 @@ func setup(t *testing.T, h http.HandlerFunc) (*Service, *fakeClock, *storage.Sto
 	if err = s.Configure("SESSDATA=private-test-cookie"); err != nil {
 		t.Fatal(err)
 	}
-	clock := &fakeClock{t: time.Date(2026, 10, 13, 15, 0, 0, 0, time.UTC)} // 23:00 Beijing: no night restriction.
+	year, month, day := time.Now().UTC().Date()
+	clock := &fakeClock{t: time.Date(year, month, day, 15, 0, 0, 0, time.UTC)} // 23:00 Beijing: no night restriction.
 	s.client.now = clock.now
 	s.client.sleep = clock.sleep
 	s.client.jitter = func(a, b time.Duration) time.Duration { return a }

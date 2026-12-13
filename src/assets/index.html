@@ -152,12 +152,12 @@
                         :aria-pressed="itemUnreadFirst"
                         aria-label="未读优先"
                         title="未读优先"
-                        @click="setItemOrder('unread_first', !itemUnreadFirst)">
+                        @click="setReadingSetting('unread_first', !itemUnreadFirst)">
                     <span class="icon toolbar-icon" v-if="itemUnreadFirst">{% inline "circle-full.svg" %}</span>
                     <span class="icon toolbar-icon" v-else>{% inline "circle.svg" %}</span>
                 </button>
                 <button class="toolbar-item toolbar-item-icon-only item-list-toolbar-action ml-1"
-                        @click="toggleAutoReadScroll()"
+                        @click="setReadingSetting('auto_read_scroll', !autoReadScroll)"
                         :class="{'toolbar-status-active': autoReadScroll}"
                         :aria-pressed="autoReadScroll"
                         :title="autoReadScroll ? '关闭滚动自动标为已读' : '开启滚动自动标为已读'">
@@ -190,7 +190,7 @@
                 </span>
                 <div class="flex-grow-1"></div>
                 <button class="toolbar-item toolbar-item-icon-only item-list-toolbar-action ml-1"
-                        @click="setItemOrder('sort_newest_first', !itemSortNewestFirst)"
+                        @click="setReadingSetting('sort_newest_first', !itemSortNewestFirst)"
                         :aria-label="itemSortNewestFirst ? '当前倒序，切换为正序' : '当前正序，切换为倒序'"
                         :title="itemSortNewestFirst ? '当前倒序，切换为正序' : '当前正序，切换为倒序'">
                     <span class="icon toolbar-icon" v-if="itemSortNewestFirst">{% inline "arrow-down.svg" %}</span>

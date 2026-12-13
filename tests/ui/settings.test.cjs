@@ -101,6 +101,24 @@ after(async () => {
   if (directory) rmSync(directory, {recursive: true, force: true})
 })
 
+test('scrolling marks only previously visible articles read', async () => {
+  const p = await page()
+  await p.route('**/api/items/*', route => route.fulfill({status: 200}))
+  await p.route('**/api/settings', route => route.fulfill({status: 200}))
+  await p.getByTitle('开启滚动自动标为已读').click()
+  await p.waitForFunction(() => vm.autoReadScroll)
+  await p.evaluate(() => {
+    const list = vm.$refs.itemlist
+    const second = list.querySelectorAll('[data-item-id]')[1].getBoundingClientRect()
+    list.style.maxHeight = (second.top - list.getBoundingClientRect().top + second.height / 4) + 'px'
+    vm.updateItemListAutoReadSeen()
+    list.scrollTop = list.scrollHeight
+  })
+  await p.waitForFunction(() => vm.items[0].status === 'read' && !Object.keys(vm.itemsAutoReadPending).length)
+  assert.ok(await p.evaluate(() => vm.items.slice(1).every(item => item.status === 'unread')))
+  await close(p)
+})
+
 test('settings preserve the reading DOM, scroll position and keyboard isolation', async () => {
   const p = await page()
   const first = p.locator('#item-list-scroll .selectgroup-label').first()
@@ -277,10 +295,9 @@ test('browser preference failures retain the previous theme and font size', asyn
   await p.getByRole('button', {name: '夜间', exact: true}).click()
   await p.waitForFunction(() => vm.settingsNotice.includes('存储权限'))
   assert.equal(await p.evaluate(() => vm.theme.name), 'light')
-  await p.locator('#settings-font-size').fill('20')
-  await p.locator('#settings-font-size').press('Tab')
+  await p.getByRole('button', {name: '增大字体'}).click()
   assert.equal(await p.evaluate(() => vm.appFontSize), 15)
-  assert.equal(await p.locator('#settings-font-size').inputValue(), '15')
+  assert.equal(await p.locator('.settings-stepper-value').textContent(), '15px')
   await close(p)
 })
 
@@ -289,11 +306,11 @@ test('mobile browser Back restores settings parents then the original reading la
   await p.evaluate(() => vm.showFeedList())
   await p.waitForFunction(() => vm.feedSelected === null)
   await system(p)
-  await p.getByRole('button', {name: '基础链接列表', exact: true}).click()
   await p.locator('#rsshub-base-url').fill('https://example.com\n#https://disabled.example.com')
+  await p.getByRole('button', {name: '删除订阅源', exact: true}).click()
+  await p.locator('.feed-delete-list').waitFor()
   await p.goBack()
   await p.waitForFunction(() => vm.settings === 'menu')
-  await p.getByRole('button', {name: '基础链接列表', exact: true}).click()
   assert.match(await p.locator('#rsshub-base-url').inputValue(), /disabled/)
   await p.getByRole('button', {name: '关闭设置', exact: true}).click()
   await p.waitForFunction(() => vm.settings === '')
@@ -367,9 +384,14 @@ test('all settings pages fit desktop, tablet and phone widths in every theme', a
     await p.setViewportSize({width, height: 900})
     for (const theme of ['light', 'sepia', 'night']) {
       await p.evaluate(theme => { vm.theme.name = theme }, theme)
-      for (const name of ['menu', 'feed', 'folder', 'allfeeds', 'create', 'deletefeeds', 'auth', 'bilibili', 'rsshub', 'rsshubdetails', 'shortcuts']) {
+      for (const name of ['menu', 'panels', 'feed', 'folder', 'allfeeds', 'deletefeeds']) {
         await p.evaluate(({name, id}) => {
+          if (name === 'panels') {
+            Object.keys(vm.settingsExpanded).forEach(panel => vm.toggleSettingsPanel(panel))
+            return
+          }
           vm.finishClosingSettings()
+          vm.collapseSettingsPanels()
           if (name === 'feed') vm.showFeedSettings(vm.feeds.find(feed => feed.id === id))
           else if (name === 'folder') {
             if (!vm.folders.some(folder => folder.id === 9999)) vm.folders.push({id: 9999, title: 'Folder fixture'})
@@ -378,9 +400,8 @@ test('all settings pages fit desktop, tablet and phone widths in every theme', a
           else vm.showSettings(name)
         }, {name, id: feeds[0].id})
         await p.locator('.settings-workspace').waitFor()
-        if (['menu', 'feed', 'folder', 'allfeeds', 'deletefeeds'].includes(name)) {
-          await p.locator('.settings-scroll > .settings-dialog:not([class*="settings-page-"])').waitFor()
-        }
+        await p.locator('.settings-scroll > .settings-dialog:not([class*="settings-page-"])').waitFor()
+        if (name === 'panels') await p.locator('#settings-panel-auth').waitFor()
         const sizes = await p.locator('.settings-workspace').evaluate(el => ({width: el.clientWidth, scroll: el.scrollWidth, body: document.documentElement.scrollWidth, viewport: innerWidth}))
         assert.ok(sizes.width > 200, `${width}/${theme}/${name}: nonblank settings`)
         assert.ok(sizes.scroll <= sizes.width + 1, `${width}/${theme}/${name}: horizontal overflow ${JSON.stringify(sizes)}`)
@@ -409,7 +430,7 @@ test('confirmation can be cancelled by Escape and traps keyboard focus', async (
   await p.keyboard.press('Shift+Tab')
   assert.equal(await p.evaluate(() => document.activeElement.textContent.trim()), '确定')
   await p.keyboard.press('Escape')
-  assert.equal(await p.getByRole('dialog').count(), 0)
+  await p.getByRole('dialog').waitFor({state: 'detached'})
   assert.ok((await (await api('/api/feeds')).json()).some(feed => feed.id === feeds[0].id))
   await close(p)
 })
@@ -456,17 +477,14 @@ test('text cancellation, content modes and nested new-folder editing work inline
 test('RSSHub saves, OPML imports and backups leave settings open with feedback', async () => {
   const p = await page()
   await system(p)
-  await p.getByRole('button', {name: '基础链接列表', exact: true}).click()
   await p.locator('#rsshub-base-url').fill(fixtureBase)
-  await p.getByRole('button', {name: '保存', exact: true}).click()
+  await p.locator('.settings-rsshub-base').getByRole('button', {name: '保存'}).click()
   await p.waitForFunction(url => vm.rsshubBaseUrl === url, fixtureBase)
-  assert.equal(await p.evaluate(() => vm.settings), 'rsshub')
-  await p.getByRole('button', {name: '返回', exact: true}).click()
-  await p.waitForFunction(() => vm.settings === 'menu')
+  assert.equal(await p.evaluate(() => vm.settings), 'menu')
   const opml = await (await api('/opml/export')).text()
   await p.locator('#opml-import').setInputFiles({name: 'test.opml', mimeType: 'text/xml', buffer: Buffer.from(opml)})
   await p.waitForFunction(() => vm.settingsNotice === '导入完成。')
-  await p.getByRole('button', {name: '备份数据', exact: true}).click()
+  await p.getByRole('button', {name: '立即备份', exact: true}).click()
   await p.waitForFunction(() => vm.settingsNotice.includes('storage.db'))
   assert.match(await p.locator('.settings-notice').textContent(), /subscriptions.opml/)
   assert.equal(await p.evaluate(() => vm.settings), 'menu')
@@ -477,17 +495,18 @@ test('RSSHub saves, OPML imports and backups leave settings open with feedback',
 test('authentication can be saved and disabled without reloading the reading page', async () => {
   const p = await page()
   await system(p)
-  await p.getByRole('button', {name: '访问认证', exact: true}).click()
+  await p.getByRole('button', {name: /访问认证/}).click()
+  const panel = p.locator('#settings-panel-auth')
   await p.waitForFunction(() => !vm.settingsPending['auth-load'])
-  await p.getByRole('button', {name: '启用', exact: true}).click()
+  await panel.getByRole('button', {name: '启用'}).click()
   await p.locator('#auth-username').fill('ui-test')
   await p.locator('#auth-password').fill('temporary-ui-password')
-  await p.getByRole('button', {name: '保存', exact: true}).click()
+  await panel.getByRole('button', {name: '保存'}).click()
   await p.waitForFunction(() => vm.authenticated && !vm.settingsPending.auth)
   assert.equal(await p.locator('#auth-password').inputValue(), '')
-  assert.equal(await p.evaluate(() => vm.settings), 'auth')
-  await p.getByRole('button', {name: '关闭', exact: true}).click()
-  await p.getByRole('button', {name: '保存', exact: true}).click()
+  assert.equal(await panel.isVisible(), true)
+  await panel.getByRole('button', {name: '关闭'}).click()
+  await panel.getByRole('button', {name: '保存'}).click()
   await p.getByRole('dialog').getByRole('button', {name: '确定', exact: true}).click()
   await p.waitForFunction(() => !vm.authenticated && !vm.settingsPending.auth)
   assert.equal((await (await api('/api/auth')).json()).enabled, false)
@@ -577,14 +596,15 @@ test('returning from child settings restores the parent scroll position', async 
   await p.evaluate(() => vm.showFeedList())
   await p.waitForFunction(() => vm.feedSelected === null)
   await system(p)
-  const button = p.getByRole('button', {name: '访问认证', exact: true})
+  const button = p.getByRole('button', {name: '删除订阅源', exact: true})
   await button.scrollIntoViewIfNeeded()
   const top = await p.locator('.settings-scroll').evaluate(el => el.scrollTop)
   assert.ok(top > 0)
   await button.click()
-  await p.locator('#settings-heading').filter({hasText: '访问认证'}).waitFor()
+  await p.locator('.feed-delete-list').waitFor()
   await p.getByRole('button', {name: '返回', exact: true}).click()
   await p.waitForFunction(() => vm.settings === 'menu')
+  await button.waitFor()
   assert.equal(await p.locator('.settings-scroll').evaluate(el => el.scrollTop), top)
   await close(p)
 })
@@ -704,6 +724,19 @@ test('article authors follow source scope and stay visible in details', async ()
   await close(p)
 })
 
+test('desktop columns recover from mobile widths and survive a mobile sync', async t => {
+  const {feed_list_width, item_list_width} = await (await api('/api/settings')).json()
+  t.after(() => api('/api/settings', 'PUT', {feed_list_width, item_list_width}))
+  await api('/api/settings', 'PUT', {feed_list_width: 78, item_list_width: 117})
+  const p = await page(1440)
+  const widths = () => p.evaluate(() => [vm.feedListWidth, vm.itemListWidth])
+  assert.deepEqual(await widths(), [288, 432])
+  await p.setViewportSize({width: 390, height: 900})
+  await p.evaluate(() => vm.resetColumnsAndSyncReadingState())
+  assert.deepEqual(await widths(), [288, 432])
+  await close(p)
+})
+
 test('long article authors truncate in lists and wrap in details on phones', async () => {
   const p = await page()
   const articles = (await (await api('/api/items?feed_id=' + feeds[0].id)).json()).list
@@ -783,7 +816,7 @@ test('read retention settings validate save persist and clear deleted selections
     await p.locator(`.selectgroup[data-item-id="${oldest.id}"] .selectgroup-label`).click()
     await p.waitForFunction(id => vm.itemSelectedDetails && vm.itemSelectedDetails.id === id, oldest.id)
     await system(p)
-    const input = p.getByLabel('每个订阅源已读保留上限', {exact: true})
+    const input = p.getByLabel('订阅源已读上限', {exact: true})
     const save = input.locator('xpath=../..').getByRole('button', {name: '保存', exact: true})
     assert.equal(await input.inputValue(), '1000')
     let writes = 0
@@ -857,10 +890,10 @@ test('open source settings follow feed folder and all-source selections', async 
       await p.getByRole('button', {name: '关闭设置', exact: true}).click()
       await p.waitForFunction(() => !vm.settings)
       assert.equal(await p.evaluate(() => vm.current.feed.id), feeds[0].id)
-      await p.evaluate(() => vm.showSettings('auth'))
-      await p.waitForFunction(() => !vm.settingsPending['auth-load'])
+      await p.evaluate(() => vm.showSettings('deletefeeds'))
+      await p.locator('.feed-delete-list').waitFor()
       await p.evaluate(id => { vm.feedSelected = 'feed:' + id; return vm.$nextTick() }, feeds[1].id)
-      assert.equal(await p.evaluate(() => vm.settings), 'auth')
+      assert.equal(await p.evaluate(() => vm.settings), 'deletefeeds')
       await close(p)
     }
   } finally {

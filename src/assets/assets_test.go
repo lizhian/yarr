@@ -242,9 +242,9 @@ func TestItemListToolbarShowsSelectionControls(t *testing.T) {
 		`@click="showCurrentSettings()"`,
 		`@click="toggleArticleListLayout()"`,
 		`aria-label="未读优先"`,
-		`@click="toggleAutoReadScroll()"`,
+		`@click="setReadingSetting('auto_read_scroll', !autoReadScroll)"`,
 		`v-if="currentLastRefreshedAt"`,
-		`@click="setItemOrder('sort_newest_first', !itemSortNewestFirst)"`,
+		`@click="setReadingSetting('sort_newest_first', !itemSortNewestFirst)"`,
 		`@click="markItemsRead()"`,
 	}
 	previousIndex := -1

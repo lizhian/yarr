@@ -11,8 +11,8 @@
             <button class="settings-notice-close" type="button" aria-label="关闭提示" @click="notifySettings('')"><span class="icon" aria-hidden="true">{% inline "x.svg" %}</span></button>
         </div>
     </transition>
-    <div class="settings-scroll scroll-touch" ref="settingsScroll" @scroll="saveSettingsScroll()">
-            <transition :name="settingsTransition" mode="out-in">
+    <div class="settings-scroll scroll-touch" ref="settingsScroll">
+            <transition :name="settingsTransition" mode="out-in" @enter="restoreSettingsScroll">
             <div v-if="settings=='menu'" key="menu" class="settings-dialog">
                 <section class="settings-group">
                     <h2><span class="icon" aria-hidden="true">{% inline "sliders.svg" %}</span>外观</h2>
