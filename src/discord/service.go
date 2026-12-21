@@ -153,9 +153,6 @@ func (s *Service) response(c storage.DiscordCache, id string, now time.Time) Res
 	if night(now) {
 		local := now.In(shanghai)
 		morning := time.Date(local.Year(), local.Month(), local.Day(), 6, 0, 0, 0, shanghai)
-		if local.Hour() >= 22 {
-			morning = morning.AddDate(0, 0, 1)
-		}
 		return unavailable(failureText("night"), int(morning.Sub(now).Seconds())+1)
 	}
 	retry := 30
@@ -201,9 +198,6 @@ func (s *Service) refresh(key, id, token string, j *job) {
 		if code == "night" {
 			local := now.In(shanghai)
 			t := time.Date(local.Year(), local.Month(), local.Day(), 6, 0, 0, 0, shanghai)
-			if local.Hour() >= 22 {
-				t = t.AddDate(0, 0, 1)
-			}
 			c.RetryAt = t.Unix()
 		}
 	}

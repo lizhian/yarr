@@ -170,7 +170,7 @@ func TestNightBoundariesAndRestart(t *testing.T) {
 	for _, tc := range []struct {
 		h, m int
 		want bool
-	}{{21, 59, false}, {22, 0, true}, {5, 59, true}, {6, 0, false}} {
+	}{{22, 0, false}, {23, 59, false}, {0, 0, true}, {5, 59, true}, {6, 0, false}} {
 		if night(time.Date(2026, 9, 30, tc.h, tc.m, 0, 0, shanghai)) != tc.want {
 			t.Fatal(tc)
 		}
@@ -178,7 +178,7 @@ func TestNightBoundariesAndRestart(t *testing.T) {
 	var calls atomic.Int32
 	s, clock, db := setup(t, func(w http.ResponseWriter, r *http.Request) { calls.Add(1); normal(w, r) })
 	old := s.Get(context.Background(), "123", "secret")
-	clock.set(clock.now().Add(11 * time.Hour))
+	clock.set(clock.now().Add(12 * time.Hour))
 	cached := s.Get(context.Background(), "123", "secret")
 	if !bytes.Equal(old.Body, cached.Body) || calls.Load() != 2 {
 		t.Fatal("night fetched")
@@ -339,10 +339,10 @@ func TestNightInterruptionDoesNotPublishPartial(t *testing.T) {
 	s, c, db := setup(t, func(w http.ResponseWriter, r *http.Request) {
 		calls.Add(1)
 		normal(w, r)
-		clock.set(time.Date(2026, 9, 30, 22, 0, 0, 0, shanghai))
+		clock.set(time.Date(2026, 10, 1, 0, 0, 0, 0, shanghai))
 	})
 	clock = c
-	clock.set(time.Date(2026, 9, 30, 21, 59, 59, 0, shanghai))
+	clock.set(time.Date(2026, 9, 30, 23, 59, 59, 0, shanghai))
 	result := s.Get(context.Background(), "123", "secret")
 	cache, _ := db.GetDiscordCache(cacheKey("123", "secret"))
 	if result.Status != 503 || calls.Load() != 1 || len(cache.RSS) != 0 || cache.Failure != "night" {
@@ -498,7 +498,7 @@ func TestGlobalSchedulerSerializesAndSpacesDifferentCredentials(t *testing.T) {
 func TestQueueWaitChecksNightAgain(t *testing.T) {
 	var calls atomic.Int32
 	s, clock, _ := setup(t, func(w http.ResponseWriter, r *http.Request) { calls.Add(1); normal(w, r) })
-	clock.set(time.Date(2026, 9, 30, 21, 59, 59, 0, shanghai))
+	clock.set(time.Date(2026, 9, 30, 23, 59, 59, 0, shanghai))
 	s.client.gate.next = clock.now().Add(3 * time.Second)
 	got := s.Get(context.Background(), "123", "secret")
 	if got.Status != 503 || calls.Load() != 0 {

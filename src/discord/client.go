@@ -26,7 +26,7 @@ var shanghai = func() *time.Location {
 	return l
 }()
 
-func night(t time.Time) bool { h := t.In(shanghai).Hour(); return h >= 22 || h < 6 }
+func night(t time.Time) bool { return t.In(shanghai).Hour() < 6 }
 func wait(ctx context.Context, d time.Duration) error {
 	if d <= 0 {
 		return ctx.Err()
